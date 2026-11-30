@@ -1,0 +1,46 @@
+{
+  "name": "replyanchor",
+  "version": "2.0.0",
+  "description": "句读Dou (ReplyAnchor) — An open-source, human-in-the-loop AI preference layer for LLMs. Your AI. Your Judgment.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "replyanchor",
+    "ai-preference-layer",
+    "human-in-the-loop",
+    "chrome-extension",
+    "llm",
+    "chatgpt",
+    "claude",
+    "deepseek",
+    "gemini",
+    "rlhf",
+    "prompt-alignment",
+    "wxt"
+  ],
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "check": "wxt prepare && tsc --noEmit",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "dexie": "^4.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.315",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "@wxt-dev/module-react": "^1.1.0",
+    "autoprefixer": "^10",
+    "postcss": "^8",
+    "tailwindcss": "^3.4.0",
+    "typescript": "~5.9.2",
+    "wxt": "^0.20.0"
+  }
+}
