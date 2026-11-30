@@ -223,32 +223,41 @@ function renderStage() {
   if (editingSource) {
     stage.innerHTML = `
       <div class="ra-editor-box">
-        <textarea id="ra-src-input" placeholder="粘贴任意 AI 回答文本，点击「开始拆解」即可逐句高亮筛选...">${escapeHtml(session.text)}</textarea>
+        <textarea id="ra-src-input" placeholder="直接按 Ctrl+V 粘贴左侧复制的回答，粘贴后自动开始全文拆解…"></textarea>
         <div class="ra-editor-actions">
+          <span class="ra-hint" style="margin-right:auto">提示：点左侧回答底部的「复制」按钮，然后在这里按 Ctrl+V 即刻拆解</span>
           <button class="ra-btn-ghost" id="ra-cancel-edit">取消</button>
           <button class="ra-btn-primary" id="ra-apply-edit">✦ 开始全文拆解</button>
         </div>
       </div>`;
-    document.getElementById("ra-cancel-edit").onclick = () => {
-      editingSource = false;
-      renderAll();
-    };
-    document.getElementById("ra-apply-edit").onclick = () => {
-      const val = document.getElementById("ra-src-input").value.trim();
-      if (!val) return;
+    const ta = document.getElementById("ra-src-input");
+    const commitText = (val) => {
+      const clean = (val || "").replace(/\r\n/g, "\n").trim();
+      if (!clean) return;
       session = {
-        id: "custom-" + Date.now(),
-        title: "自定义文本审阅",
+        id: "pasted-" + Date.now(),
+        title: "粘贴文本审阅",
         prompt: "",
-        text: val,
+        text: clean,
         annotations: [],
       };
       target = null;
       editingSource = false;
-      persistEagerly();
-      syncModelContext();
+      onAnnotationsUpdated("已导入并完成全文拆解");
+    };
+    ta.focus();
+    ta.addEventListener("paste", (ev) => {
+      const pasted = ev.clipboardData?.getData("text/plain") || "";
+      if (pasted.trim()) {
+        ev.preventDefault();
+        commitText(pasted);
+      }
+    });
+    document.getElementById("ra-cancel-edit").onclick = () => {
+      editingSource = false;
       renderAll();
     };
+    document.getElementById("ra-apply-edit").onclick = () => commitText(ta.value);
     return;
   }
 
@@ -436,6 +445,10 @@ function renderFooter() {
   if (followInput) {
     followInput.style.display = caps.message ? "block" : "none";
   }
+  const pullBtn = document.getElementById("ra-pull-btn");
+  if (pullBtn) {
+    pullBtn.style.display = caps.message ? "inline-flex" : "none";
+  }
 }
 
 function renderHeaderState() {
@@ -493,11 +506,80 @@ function bindEvents() {
     persistEagerly();
     renderAll();
   };
-  document.getElementById("ra-paste-btn").onclick = () => {
-    editingSource = !editingSource;
+  document.getElementById("ra-pull-btn").onclick = async () => {
+    if (!caps.message) return;
+    const btn = document.getElementById("ra-pull-btn");
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    try {
+      await app.sendMessage({
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "请调用 replyanchor_open，把你上一条回答的完整原文发送到右侧「句读Dou · ReplyAnchor」审阅台（无需重复复述正文）。",
+          },
+        ],
+      });
+      showToast("已请求左侧对话推送上一条回答…");
+    } catch (e) {
+      showToast("拉取失败：" + String(e));
+    } finally {
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = "↙ 拉取左侧回答";
+      }, 1500);
+    }
+  };
+
+  document.getElementById("ra-paste-btn").onclick = async () => {
+    if (editingSource) {
+      editingSource = false;
+      renderAll();
+      return;
+    }
+    // Try instant 1-click clipboard import first; fallback to clean auto-focused Ctrl+V box
+    try {
+      const clip = (await navigator.clipboard.readText()).replace(/\r\n/g, "\n").trim();
+      if (clip) {
+        session = {
+          id: "pasted-" + Date.now(),
+          title: "剪贴板导入审阅",
+          prompt: "",
+          text: clip,
+          annotations: [],
+        };
+        target = null;
+        editingSource = false;
+        onAnnotationsUpdated("已从剪贴板导入并完成全文拆解");
+        return;
+      }
+    } catch {
+      // Sandboxed iframe blocked readText -> open instant Ctrl+V paste box
+    }
+    editingSource = true;
     target = null;
     renderAll();
   };
+
+  // Global Ctrl+V anywhere in the panel (outside text inputs) immediately imports & dissects!
+  document.addEventListener("paste", (ev) => {
+    const active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+    const pasted = (ev.clipboardData?.getData("text/plain") || "").replace(/\r\n/g, "\n").trim();
+    if (!pasted) return;
+    ev.preventDefault();
+    session = {
+      id: "pasted-" + Date.now(),
+      title: "粘贴文本审阅",
+      prompt: "",
+      text: pasted,
+      annotations: [],
+    };
+    target = null;
+    editingSource = false;
+    onAnnotationsUpdated("已粘贴并完成全文拆解");
+  });
   document.getElementById("ra-clear").onclick = () => {
     session.annotations = [];
     target = null;

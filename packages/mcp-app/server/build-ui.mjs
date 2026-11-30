@@ -45,7 +45,7 @@ body {
 }
 button { font: inherit; cursor: pointer; border: none; background: transparent; color: inherit; }
 button:disabled { opacity: 0.4; cursor: not-allowed; }
-.ra-wrap { display: flex; flex-direction: column; min-height: 100vh; max-width: 920px; margin: 0 auto; padding: 12px 14px 14px; gap: 10px; }
+.ra-wrap { display: flex; flex-direction: column; height: 100vh; max-width: 960px; margin: 0 auto; padding: 12px 14px 14px; gap: 10px; overflow: hidden; }
 .ra-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-radius: 13px; background: var(--ra-card); border: 1px solid var(--ra-border); }
 .ra-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
 .ra-logo { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(145deg,#1e2230,#0b0d13); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -58,10 +58,12 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 .ra-auto-btn .dot { width: 7px; height: 7px; border-radius: 999px; background: #94a3b8; }
 .ra-auto-btn.is-on { border-color: #3b5bdb; color: #3b5bdb; background: rgba(59,91,219,0.08); }
 .ra-auto-btn.is-on .dot { background: #3b5bdb; box-shadow: 0 0 0 3px rgba(59,91,219,0.2); }
+.ra-btn-pull { padding: 3.5px 10px; border-radius: 999px; background: var(--ra-obsidian); color: #f8fafc; font-size: 11.5px; font-weight: 600; }
+.ra-btn-pull:hover:not(:disabled) { filter: brightness(1.15); }
 .ra-btn-mini { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--ra-border); font-size: 11.5px; color: var(--ra-muted); }
 .ra-btn-mini:hover { color: var(--ra-fg); border-color: var(--ra-muted); }
 .ra-btn-clear { padding: 3px 9px; border-radius: 999px; font-size: 11.5px; color: #be123c; background: rgba(225,29,72,0.1); }
-.ra-stage { flex: 1; padding: 14px 16px; border-radius: 13px; background: var(--ra-card); border: 1px solid var(--ra-border); line-height: 1.85; font-size: 14px; overflow-y: auto; max-height: 390px; }
+.ra-stage { flex: 1; min-height: 160px; padding: 14px 16px; border-radius: 13px; background: var(--ra-card); border: 1px solid var(--ra-border); line-height: 1.85; font-size: 14px; overflow-y: auto; }
 .ra-tok { border-radius: 4px; padding: 1px 0; transition: background 0.12s ease; }
 .ra-clause { cursor: pointer; }
 .ra-clause:hover { background: rgba(59,91,219,0.09); text-decoration: underline rgba(59,91,219,0.45) 1.5px; text-underline-offset: 3px; }
@@ -145,7 +147,8 @@ const html = `<!doctype html>
         <button type="button" id="ra-gran-clause" class="is-active">按分句</button>
         <button type="button" id="ra-gran-sentence">按整句</button>
       </div>
-      <button type="button" class="ra-btn-mini" id="ra-paste-btn">粘贴文本</button>
+      <button type="button" class="ra-btn-pull" id="ra-pull-btn" style="display:none" title="一键让左侧对话把上一条回答推送到这里">↙ 拉取左侧回答</button>
+      <button type="button" class="ra-btn-mini" id="ra-paste-btn" title="一键读取剪贴板或按 Ctrl+V 粘贴拆解">📋 粘贴导入</button>
       <button type="button" class="ra-btn-clear" id="ra-clear" style="display:none">清空 (<span id="ra-count">0</span>)</button>
     </div>
   </header>
