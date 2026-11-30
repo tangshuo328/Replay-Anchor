@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="public/icon/128.png" alt="ReplyAnchor Logo" width="84" height="84" />
+<img src="docs/assets/hero-shishuo.jpg" alt="句读Dou · ReplyAnchor — 师说" width="540" />
 
 # ReplyAnchor · 句读Dou
 
 **Your AI. Your Judgment.**  
-*An open-source, human-in-the-loop preference layer for LLMs.*
+*“句读之不知，惑之不解” — An open-source, human-in-the-loop preference layer for LLMs.*
 
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-111319?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3B5BDB?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)

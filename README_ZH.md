@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="public/icon/128.png" alt="句读Dou ReplyAnchor Logo" width="84" height="84" />
+<img src="docs/assets/hero-shishuo.jpg" alt="句读Dou · ReplyAnchor — 韩愈《师说》" width="540" />
 
 # 句读Dou · ReplyAnchor
 
 **不必全盘接受，逐句定义你想要的答案。**  
-*Your AI. Your Judgment. — 开源的个人 AI 偏好交互层（Human-in-the-Loop Preference Layer）*
+*「句读之不知，惑之不解」—— 开源的个人 AI 偏好交互层（Human-in-the-Loop Preference Layer）*
 
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-111319?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3B5BDB?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
