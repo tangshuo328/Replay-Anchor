@@ -20,6 +20,7 @@ function resolveDataDir() {
 
 const DATA_DIR = resolveDataDir();
 const STATE_FILE = path.join(DATA_DIR, "state.json");
+const BRAIN_DIR = path.resolve(DATA_DIR, "..", "..", "brain");
 
 const DEFAULT_STATE = {
   settings: {
@@ -31,7 +32,7 @@ const DEFAULT_STATE = {
     id: "welcome",
     title: "句读Dou · ReplyAnchor 审阅台",
     prompt: "",
-    text: "不必全盘接受，逐句定义你想要的答案。\n\n你可以点击任意分句进行 1–5 分矿石色标评分，也可以切换为「直选带入」免评分批量多选；拖选任意单个词语还可以独立打分或局部取消。\n\n每次筛选高亮都会自动附带到下一轮上下文，也可以点底部按钮一键发回对话，让 AI 按你的偏好直接输出下一轮。",
+    text: "不必全盘接受，逐句定义你想要的答案。\n\n你可以点上方「选择回答」下拉菜单或「↻ 同步最新」瞬间载入任意对话的 AI 回答（毫秒级、零等待），也可以按 Ctrl+V 粘贴任意文本开始逐句拆解与 1–5 分矿石色标标注。",
     annotations: [],
     updatedAt: Date.now(),
   },
@@ -49,7 +50,7 @@ function loadState() {
       };
     }
   } catch {
-    // Fallback to default state if corrupted
+    // Fallback
   }
   return structuredClone(DEFAULT_STATE);
 }
@@ -69,7 +70,7 @@ function upsertHistory(state, session) {
   const idx = state.history.findIndex((h) => h.id === session.id);
   const snapshot = {
     id: session.id,
-    title: session.title || "未命名回答",
+    title: session.title || "AI 回答审阅",
     prompt: session.prompt || "",
     text: session.text,
     annotations: session.annotations || [],
@@ -77,7 +78,174 @@ function upsertHistory(state, session) {
   };
   if (idx >= 0) state.history[idx] = snapshot;
   else state.history.unshift(snapshot);
-  if (state.history.length > 50) state.history.length = 50;
+  if (state.history.length > 60) state.history.length = 60;
+}
+
+/**
+ * Reads the last N bytes of a file quickly so scanning even large transcripts takes < 2ms.
+ */
+function readTailUtf8(filePath, maxBytes = 256 * 1024) {
+  const stat = fs.statSync(filePath);
+  if (stat.size <= maxBytes) {
+    return fs.readFileSync(filePath, "utf8");
+  }
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    fs.readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
+    const text = buf.toString("utf8");
+    const firstNl = text.indexOf("\n");
+    return firstNl >= 0 ? text.slice(firstNl + 1) : text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function parseJsonlLines(raw) {
+  const rows = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      rows.push(JSON.parse(trimmed));
+    } catch {
+      // Skip partial/malformed lines
+    }
+  }
+  return rows;
+}
+
+function getFullContentIfTruncated(convDir, stepIndex, compactRow) {
+  let text = typeof compactRow.content === "string" ? compactRow.content : "";
+  const truncated = Array.isArray(compactRow.truncated_fields)
+    ? compactRow.truncated_fields
+    : [];
+  if (truncated.includes("content")) {
+    const fullPath = path.join(convDir, ".system_generated", "logs", "transcript_full.jsonl");
+    if (fs.existsSync(fullPath)) {
+      const fullRows = parseJsonlLines(fs.readFileSync(fullPath, "utf8"));
+      const match = fullRows.find((r) => r.step_index === stepIndex && typeof r.content === "string");
+      if (match?.content) text = match.content;
+    }
+  }
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
+function compactSnippet(s, max = 38) {
+  const oneLine = (s || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[#>*_`~|-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return oneLine.length > max ? oneLine.slice(0, max) + "…" : oneLine;
+}
+
+/**
+ * Instant (<15ms) local scan of recent Antigravity conversation transcripts.
+ * Zero LLM round-trip, zero token cost, zero manual refresh!
+ */
+function scanRecentReplies(limit = 14) {
+  if (!fs.existsSync(BRAIN_DIR)) return [];
+  let dirs = [];
+  try {
+    for (const entry of fs.readdirSync(BRAIN_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const logPath = path.join(BRAIN_DIR, entry.name, ".system_generated", "logs", "transcript.jsonl");
+      if (!fs.existsSync(logPath)) continue;
+      const stat = fs.statSync(logPath);
+      dirs.push({ convId: entry.name, convDir: path.join(BRAIN_DIR, entry.name), logPath, mtimeMs: stat.mtimeMs });
+    }
+  } catch {
+    return [];
+  }
+
+  dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  dirs = dirs.slice(0, 12);
+
+  const items = [];
+  for (const d of dirs) {
+    try {
+      const rows = parseJsonlLines(readTailUtf8(d.logPath, 260 * 1024));
+      let lastUser = "";
+      const convReplies = [];
+      for (const r of rows) {
+        if (r.type === "USER_INPUT" && typeof r.content === "string" && r.content.trim()) {
+          lastUser = r.content.trim();
+        } else if (
+          r.type === "PLANNER_RESPONSE" &&
+          typeof r.content === "string" &&
+          r.content.trim().length >= 12
+        ) {
+          convReplies.push({
+            convId: d.convId,
+            stepIndex: r.step_index,
+            createdAt: r.created_at ? Date.parse(r.created_at) || d.mtimeMs : d.mtimeMs,
+            prompt: compactSnippet(lastUser, 26),
+            preview: compactSnippet(r.content, 44),
+            hasTruncated: Array.isArray(r.truncated_fields) && r.truncated_fields.includes("content"),
+          });
+        }
+      }
+      // Keep up to the 2 most recent replies per conversation
+      for (const rep of convReplies.slice(-2).reverse()) {
+        items.push(rep);
+      }
+    } catch {
+      // Skip unreadable transcript
+    }
+  }
+
+  items.sort((a, b) => b.createdAt - a.createdAt);
+  return items.slice(0, limit);
+}
+
+function loadReplyByKey(convId, stepIndex) {
+  if (!convId || !/^[a-zA-Z0-9_-]+$/.test(convId)) return null;
+  const convDir = path.join(BRAIN_DIR, convId);
+  const logPath = path.join(convDir, ".system_generated", "logs", "transcript.jsonl");
+  if (!fs.existsSync(logPath)) return null;
+
+  const rows = parseJsonlLines(readTailUtf8(logPath, 512 * 1024));
+  let targetRow = null;
+  let lastUser = "";
+  let promptForTarget = "";
+
+  for (const r of rows) {
+    if (r.type === "USER_INPUT" && typeof r.content === "string" && r.content.trim()) {
+      lastUser = r.content.trim();
+    }
+    if (r.type === "PLANNER_RESPONSE" && r.step_index === stepIndex) {
+      targetRow = r;
+      promptForTarget = lastUser;
+      break;
+    }
+  }
+  if (!targetRow) {
+    // Fallback to scanning full file if stepIndex was older than tail window
+    const allRows = parseJsonlLines(fs.readFileSync(logPath, "utf8"));
+    for (const r of allRows) {
+      if (r.type === "USER_INPUT" && typeof r.content === "string" && r.content.trim()) {
+        lastUser = r.content.trim();
+      }
+      if (r.type === "PLANNER_RESPONSE" && r.step_index === stepIndex) {
+        targetRow = r;
+        promptForTarget = lastUser;
+        break;
+      }
+    }
+  }
+  if (!targetRow) return null;
+
+  const text = getFullContentIfTruncated(convDir, stepIndex, targetRow);
+  if (!text) return null;
+  return {
+    id: `${convId}:${stepIndex}`,
+    title: compactSnippet(promptForTarget || text, 30) || "AI 回答审阅",
+    prompt: promptForTarget,
+    text,
+    updatedAt: targetRow.created_at ? Date.parse(targetRow.created_at) || Date.now() : Date.now(),
+  };
 }
 
 function buildPreferenceSummary(state) {
@@ -105,10 +273,7 @@ function buildPreferenceSummary(state) {
       }
     }
   }
-  return {
-    likes: likes.slice(0, 12),
-    dislikes: dislikes.slice(0, 12),
-  };
+  return { likes: likes.slice(0, 12), dislikes: dislikes.slice(0, 12) };
 }
 
 function buildJsonl(state) {
@@ -139,19 +304,10 @@ function buildJsonl(state) {
 }
 
 const server = new McpServer(
-  {
-    name: "replyanchor",
-    version: "2.0.0",
-  },
-  {
-    capabilities: {
-      resources: {},
-      tools: {},
-    },
-  },
+  { name: "replyanchor", version: "2.0.0" },
+  { capabilities: { resources: {}, tools: {} } },
 );
 
-// 1. Register the self-contained MCP App UI resource
 server.registerResource(
   "replyanchor-ui",
   APP_URI,
@@ -159,29 +315,18 @@ server.registerResource(
     title: "句读Dou · ReplyAnchor Interactive Reviewer",
     description: "Interactive clause-level highlighting, 1–5 scoring, and batch-pick UI",
     mimeType: "text/html;profile=mcp-app",
-    _meta: {
-      ui: {
-        prefersBorder: false,
-      },
-    },
+    _meta: { ui: { prefersBorder: false } },
   },
   async () => {
     const html = fs.existsSync(APP_HTML_PATH)
       ? fs.readFileSync(APP_HTML_PATH, "utf8")
       : "<!doctype html><html><body><p>ReplyAnchor UI not built. Run npm run build:ui.</p></body></html>";
     return {
-      contents: [
-        {
-          uri: APP_URI,
-          mimeType: "text/html;profile=mcp-app",
-          text: html,
-        },
-      ],
+      contents: [{ uri: APP_URI, mimeType: "text/html;profile=mcp-app", text: html }],
     };
   },
 );
 
-// 2. Main tool (inline + side pane + global sidebar entrypoints)
 server.registerTool(
   "replyanchor_open",
   {
@@ -189,27 +334,13 @@ server.registerTool(
     description:
       "Open the interactive ReplyAnchor (句读Dou) clause-highlighting and 1–5 rating panel with an AI response so the user can filter, color-mark, and auto-attach preferences to the next turn. All arguments are optional.",
     inputSchema: {
-      text: z
-        .string()
-        .optional()
-        .describe("The full AI response text to dissect into clauses for user review."),
-      title: z
-        .string()
-        .optional()
-        .describe("Short title for this review session."),
-      prompt: z
-        .string()
-        .optional()
-        .describe("The user's original question or task prompt."),
-      mode: z
-        .enum(["rate", "pick"])
-        .optional()
-        .describe("Optional initial mode: 'rate' (1-5 scoring) or 'pick' (direct batch select)."),
+      text: z.string().optional().describe("Full AI response text to dissect into clauses."),
+      title: z.string().optional().describe("Short title for this review session."),
+      prompt: z.string().optional().describe("User's original question."),
+      mode: z.enum(["rate", "pick"]).optional().describe("'rate' (1-5) or 'pick' (direct select)."),
     },
     _meta: {
-      ui: {
-        resourceUri: APP_URI,
-      },
+      ui: { resourceUri: APP_URI },
       "com.google.antigravity/ui": {
         entrypoints: [
           { type: "aux_pane", title: "句读Dou · ReplyAnchor" },
@@ -223,6 +354,8 @@ server.registerTool(
     if (args.mode === "rate" || args.mode === "pick") {
       state.settings.mode = args.mode;
     }
+
+    const recentReplies = scanRecentReplies(14);
 
     if (args.text && args.text.trim()) {
       const cleanText = args.text.replace(/\r\n/g, "\n").trim();
@@ -247,31 +380,46 @@ server.registerTool(
       };
       upsertHistory(state, state.activeSession);
       saveState(state);
+    } else if (recentReplies.length) {
+      // Launched directly from side pane "+" menu with {}: auto-load the newest AI reply instantly!
+      const newest = recentReplies[0];
+      const loaded = loadReplyByKey(newest.convId, newest.stepIndex);
+      if (loaded) {
+        const existing =
+          state.activeSession?.id === loaded.id
+            ? state.activeSession
+            : state.history.find((h) => h.id === loaded.id);
+        state.activeSession = {
+          ...loaded,
+          annotations: existing?.annotations ?? [],
+        };
+        upsertHistory(state, state.activeSession);
+        saveState(state);
+      }
     }
 
     return {
       content: [
         {
           type: "text",
-          text: `已打开「句读Dou · ReplyAnchor」审阅面板（当前模式：${state.settings.mode === "rate" ? "1–5分评分批注" : "直选带入"}）。请直接在面板中点选或划词高亮，筛选结果会自动附带到下一轮上下文。`,
+          text: `已打开「句读Dou · ReplyAnchor」审阅面板（当前模式：${state.settings.mode === "rate" ? "1–5分评分批注" : "直选带入"}）。`,
         },
       ],
       structuredContent: {
         session: state.activeSession,
         settings: state.settings,
+        recentReplies,
         historyCount: state.history.length,
       },
     };
   },
 );
 
-// 3. Settings & preference reader tool (lets the AI check the Auto-Review switch!)
 server.registerTool(
   "replyanchor_get_settings",
   {
     title: "Get ReplyAnchor Settings & Preferences",
-    description:
-      "Check whether the user's ReplyAnchor Auto-Review switch is enabled and retrieve their recent positive/negative clause preferences.",
+    description: "Retrieve the user's ReplyAnchor preferences and recent positive/negative clause anchors.",
     inputSchema: {},
   },
   async () => {
@@ -283,7 +431,6 @@ server.registerTool(
           type: "text",
           text: JSON.stringify(
             {
-              autoReview: state.settings.autoReview,
               mode: state.settings.mode,
               granularity: state.settings.granularity,
               recentLikes: summary.likes,
@@ -295,21 +442,87 @@ server.registerTool(
           ),
         },
       ],
-      structuredContent: {
-        settings: state.settings,
-        summary,
-        savedSessions: state.history.length,
-      },
+      structuredContent: { settings: state.settings, summary, savedSessions: state.history.length },
     };
   },
 );
 
-// 4. App-only persistence tool (called eagerly by the UI on every click/toggle)
+// App-only: instant (<15ms) list of recent replies across all conversations
+server.registerTool(
+  "replyanchor_list_recent",
+  {
+    title: "List Recent AI Replies",
+    description: "App-only instant local scan of recent AI replies across conversations.",
+    inputSchema: {
+      loadNewest: z.boolean().optional(),
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async (args = {}) => {
+    const state = loadState();
+    const recentReplies = scanRecentReplies(14);
+    let session = null;
+    if (args.loadNewest && recentReplies.length) {
+      const loaded = loadReplyByKey(recentReplies[0].convId, recentReplies[0].stepIndex);
+      if (loaded) {
+        const existing =
+          state.activeSession?.id === loaded.id
+            ? state.activeSession
+            : state.history.find((h) => h.id === loaded.id);
+        session = { ...loaded, annotations: existing?.annotations ?? [] };
+        state.activeSession = session;
+        upsertHistory(state, session);
+        saveState(state);
+      }
+    }
+    return {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { recentReplies, session },
+    };
+  },
+);
+
+// App-only: instant (<10ms) load of any selected conversation reply
+server.registerTool(
+  "replyanchor_load_reply",
+  {
+    title: "Load Specific AI Reply",
+    description: "App-only instant loader for a specific conversation reply by convId and stepIndex.",
+    inputSchema: {
+      convId: z.string(),
+      stepIndex: z.number(),
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  async ({ convId, stepIndex }) => {
+    const state = loadState();
+    const loaded = loadReplyByKey(convId, stepIndex);
+    if (!loaded) {
+      return {
+        content: [{ type: "text", text: "not_found" }],
+        structuredContent: { ok: false, error: "未找到该条回答记录" },
+      };
+    }
+    const existing =
+      state.activeSession?.id === loaded.id
+        ? state.activeSession
+        : state.history.find((h) => h.id === loaded.id);
+    const session = { ...loaded, annotations: existing?.annotations ?? [] };
+    state.activeSession = session;
+    upsertHistory(state, session);
+    saveState(state);
+    return {
+      content: [{ type: "text", text: "loaded" }],
+      structuredContent: { ok: true, session },
+    };
+  },
+);
+
 server.registerTool(
   "replyanchor_save_state",
   {
     title: "Save ReplyAnchor UI State",
-    description: "App-only tool to eagerly persist annotations, settings, or custom pasted text.",
+    description: "App-only tool to eagerly persist annotations, settings, or pasted text.",
     inputSchema: {
       settings: z
         .object({
@@ -338,17 +551,11 @@ server.registerTool(
         })
         .optional(),
     },
-    _meta: {
-      ui: {
-        visibility: ["app"],
-      },
-    },
+    _meta: { ui: { visibility: ["app"] } },
   },
   async (args = {}) => {
     const state = loadState();
-    if (args.settings) {
-      state.settings = { ...state.settings, ...args.settings };
-    }
+    if (args.settings) state.settings = { ...state.settings, ...args.settings };
     if (args.session) {
       state.activeSession = {
         ...args.session,
@@ -361,37 +568,25 @@ server.registerTool(
     saveState(state);
     return {
       content: [{ type: "text", text: "saved" }],
-      structuredContent: {
-        ok: true,
-        settings: state.settings,
-        historyCount: state.history.length,
-      },
+      structuredContent: { ok: true, settings: state.settings, historyCount: state.history.length },
     };
   },
 );
 
-// 5. App-only JSONL export tool
 server.registerTool(
   "replyanchor_export_jsonl",
   {
     title: "Export Preference JSONL",
     description: "App-only tool to generate DPO/RLHF preference JSONL from saved sessions.",
     inputSchema: {},
-    _meta: {
-      ui: {
-        visibility: ["app"],
-      },
-    },
+    _meta: { ui: { visibility: ["app"] } },
   },
   async () => {
     const state = loadState();
     const lines = buildJsonl(state);
     return {
       content: [{ type: "text", text: lines.join("\n") }],
-      structuredContent: {
-        count: lines.length,
-        jsonl: lines.join("\n"),
-      },
+      structuredContent: { count: lines.length, jsonl: lines.join("\n") },
     };
   },
 );

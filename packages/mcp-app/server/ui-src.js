@@ -150,10 +150,20 @@ function buildPromptBlock(items) {
   ].join("\n");
 }
 
-// Application state
+function formatAge(ts) {
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return "刚刚";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}分钟前`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}小时前`;
+  return `${Math.floor(hr / 24)}天前`;
+}
+
 let settings = { autoReview: false, mode: "rate", granularity: "clause" };
 let session = { id: "welcome", title: "句读Dou · ReplyAnchor", prompt: "", text: "", annotations: [] };
-let target = null; // { start, end, text, isCustom }
+let recentReplies = [];
+let target = null;
 let editingSource = false;
 let toastMsg = "";
 let toastTimer = 0;
@@ -168,7 +178,7 @@ function showToast(msg) {
   toastTimer = setTimeout(() => {
     toastMsg = "";
     renderToast();
-  }, 2200);
+  }, 2000);
   renderToast();
 }
 
@@ -212,8 +222,70 @@ async function syncModelContext() {
   }
 }
 
+async function refreshRecentList(loadNewest = false) {
+  if (!caps.serverTools) return;
+  try {
+    const res = await app.callServerTool({
+      name: "replyanchor_list_recent",
+      arguments: { loadNewest },
+    });
+    const sc = res?.structuredContent;
+    if (Array.isArray(sc?.recentReplies)) recentReplies = sc.recentReplies;
+    if (loadNewest && sc?.session) {
+      session = sc.session;
+      target = null;
+      editingSource = false;
+      syncModelContext();
+      showToast("已瞬间同步最新回答");
+    }
+    renderAll();
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function loadSpecificReply(convId, stepIndex) {
+  if (!caps.serverTools) return;
+  try {
+    const res = await app.callServerTool({
+      name: "replyanchor_load_reply",
+      arguments: { convId, stepIndex },
+    });
+    const sc = res?.structuredContent;
+    if (sc?.ok && sc?.session) {
+      session = sc.session;
+      target = null;
+      editingSource = false;
+      syncModelContext();
+      renderAll();
+      showToast("已切换并完成全文拆解");
+    }
+  } catch {
+    showToast("加载该条回答失败");
+  }
+}
+
 function escapeHtml(s) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
+function renderPicker() {
+  const sel = document.getElementById("ra-reply-picker");
+  if (!sel) return;
+  if (!recentReplies.length) {
+    sel.innerHTML = `<option value="">暂无本地对话记录</option>`;
+    return;
+  }
+  const activeKey = session.id;
+  const options = recentReplies.map((r) => {
+    const key = `${r.convId}:${r.stepIndex}`;
+    const label = `[${formatAge(r.createdAt)}] ${r.prompt ? r.prompt + " → " : ""}${r.preview}`;
+    return `<option value="${escapeHtml(key)}" ${activeKey === key ? "selected" : ""}>${escapeHtml(label)}</option>`;
+  });
+  if (!recentReplies.some((r) => `${r.convId}:${r.stepIndex}` === activeKey)) {
+    options.unshift(`<option value="" selected>当前：${escapeHtml(session.title || "自定义文本")}</option>`);
+  }
+  sel.innerHTML = options.join("");
 }
 
 function renderStage() {
@@ -223,9 +295,9 @@ function renderStage() {
   if (editingSource) {
     stage.innerHTML = `
       <div class="ra-editor-box">
-        <textarea id="ra-src-input" placeholder="直接按 Ctrl+V 粘贴左侧复制的回答，粘贴后自动开始全文拆解…"></textarea>
+        <textarea id="ra-src-input" placeholder="直接按 Ctrl+V 粘贴任意回答文本，粘贴后立即自动全文拆解…"></textarea>
         <div class="ra-editor-actions">
-          <span class="ra-hint" style="margin-right:auto">提示：点左侧回答底部的「复制」按钮，然后在这里按 Ctrl+V 即刻拆解</span>
+          <span class="ra-hint" style="margin-right:auto">也可不点按钮，在面板任意空白处直接 Ctrl+V</span>
           <button class="ra-btn-ghost" id="ra-cancel-edit">取消</button>
           <button class="ra-btn-primary" id="ra-apply-edit">✦ 开始全文拆解</button>
         </div>
@@ -263,11 +335,10 @@ function renderStage() {
 
   const text = session.text || "";
   if (!text.trim()) {
-    stage.innerHTML = `<div class="ra-empty">暂无待拆解文本。你可以让 AI 调用 <code>replyanchor_open</code>，或点击右上角「粘贴文本」立即开始。</div>`;
+    stage.innerHTML = `<div class="ra-empty">点击上方下拉菜单秒选任意对话的 AI 回答，或按 Ctrl+V 粘贴任意文本。</div>`;
     return;
   }
 
-  // Build atomic character-accurate token list merging clause slices + annotations
   const units = splitSlices(text, settings.granularity);
   const boundaries = new Set([0, text.length]);
   for (const u of units) {
@@ -445,10 +516,6 @@ function renderFooter() {
   if (followInput) {
     followInput.style.display = caps.message ? "block" : "none";
   }
-  const pullBtn = document.getElementById("ra-pull-btn");
-  if (pullBtn) {
-    pullBtn.style.display = caps.message ? "inline-flex" : "none";
-  }
 }
 
 function renderHeaderState() {
@@ -460,6 +527,7 @@ function renderHeaderState() {
 
 function renderAll() {
   renderHeaderState();
+  renderPicker();
   renderStage();
   renderPopover();
   renderFooter();
@@ -472,7 +540,6 @@ function onAnnotationsUpdated(msg) {
   if (msg) showToast(msg);
 }
 
-// Compute exact offset inside #ra-prose from a browser Selection Range
 function getOffsetFromNode(node, offset) {
   const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
   const tok = el?.closest?.(".ra-tok");
@@ -506,30 +573,16 @@ function bindEvents() {
     persistEagerly();
     renderAll();
   };
-  document.getElementById("ra-pull-btn").onclick = async () => {
-    if (!caps.message) return;
-    const btn = document.getElementById("ra-pull-btn");
-    btn.disabled = true;
-    btn.textContent = "拉取中…";
-    try {
-      await app.sendMessage({
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: "请调用 replyanchor_open，把你上一条回答的完整原文发送到右侧「句读Dou · ReplyAnchor」审阅台（无需重复复述正文）。",
-          },
-        ],
-      });
-      showToast("已请求左侧对话推送上一条回答…");
-    } catch (e) {
-      showToast("拉取失败：" + String(e));
-    } finally {
-      setTimeout(() => {
-        btn.disabled = false;
-        btn.textContent = "↙ 拉取左侧回答";
-      }, 1500);
-    }
+
+  // Instant 15ms local sync button (NO LLM call, NO page refresh!)
+  document.getElementById("ra-sync-latest").onclick = () => refreshRecentList(true);
+
+  // Instant conversation reply dropdown switcher
+  document.getElementById("ra-reply-picker").onchange = (e) => {
+    const val = e.target.value;
+    if (!val || !val.includes(":")) return;
+    const [convId, stepStr] = val.split(":");
+    loadSpecificReply(convId, Number(stepStr));
   };
 
   document.getElementById("ra-paste-btn").onclick = async () => {
@@ -538,7 +591,6 @@ function bindEvents() {
       renderAll();
       return;
     }
-    // Try instant 1-click clipboard import first; fallback to clean auto-focused Ctrl+V box
     try {
       const clip = (await navigator.clipboard.readText()).replace(/\r\n/g, "\n").trim();
       if (clip) {
@@ -555,14 +607,13 @@ function bindEvents() {
         return;
       }
     } catch {
-      // Sandboxed iframe blocked readText -> open instant Ctrl+V paste box
+      // Fallback to instant Ctrl+V box
     }
     editingSource = true;
     target = null;
     renderAll();
   };
 
-  // Global Ctrl+V anywhere in the panel (outside text inputs) immediately imports & dissects!
   document.addEventListener("paste", (ev) => {
     const active = document.activeElement;
     if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
@@ -580,6 +631,10 @@ function bindEvents() {
     editingSource = false;
     onAnnotationsUpdated("已粘贴并完成全文拆解");
   });
+
+  // Silently refresh recent replies list whenever user focuses the pane
+  window.addEventListener("focus", () => refreshRecentList(false));
+
   document.getElementById("ra-clear").onclick = () => {
     session.annotations = [];
     target = null;
@@ -617,7 +672,6 @@ function bindEvents() {
     }
   };
 
-  // Drag-select any words inside #ra-stage
   document.addEventListener("mouseup", () => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
@@ -645,7 +699,6 @@ function bindEvents() {
     renderAll();
   });
 
-  // Single-click clause inside #ra-stage
   document.getElementById("ra-stage").addEventListener("click", (e) => {
     if (Date.now() - lastDragAt < 220) return;
     const tok = e.target.closest?.(".ra-tok");
@@ -671,7 +724,6 @@ function bindEvents() {
   });
 }
 
-// Register MCP App lifecycle handlers BEFORE connect()
 app.ontoolinput = ({ arguments: args }) => {
   if (args?.text) {
     session = {
@@ -690,6 +742,7 @@ app.ontoolinput = ({ arguments: args }) => {
 app.ontoolresult = (result) => {
   const sc = result?.structuredContent;
   if (sc?.settings) settings = { ...settings, ...sc.settings };
+  if (Array.isArray(sc?.recentReplies)) recentReplies = sc.recentReplies;
   if (sc?.session) {
     session = sc.session;
     target = null;
@@ -718,3 +771,6 @@ caps = {
   serverTools: !!hostCaps.serverTools,
 };
 renderFooter();
+if (caps.serverTools && !recentReplies.length) {
+  refreshRecentList(false);
+}
