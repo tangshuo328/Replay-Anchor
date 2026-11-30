@@ -133,6 +133,8 @@ function getFullContentIfTruncated(convDir, stepIndex, compactRow) {
 
 function compactSnippet(s, max = 38) {
   const oneLine = (s || "")
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
+    .replace(/<\/?USER_REQUEST>/gi, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[#>*_`~|-]+/g, " ")
