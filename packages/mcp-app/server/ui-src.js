@@ -154,15 +154,16 @@ function formatAge(ts) {
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (sec < 60) return "刚刚";
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}分钟前`;
+  if (min < 60) return `${min}分前`;
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}小时前`;
+  if (hr < 24) return `${hr}时前`;
   return `${Math.floor(hr / 24)}天前`;
 }
 
 let settings = { autoReview: false, mode: "rate", granularity: "clause" };
-let session = { id: "welcome", title: "句读Dou · ReplyAnchor", prompt: "", text: "", annotations: [] };
-let recentReplies = [];
+let session = { id: "welcome", convId: "", stepIndex: -1, title: "句读Dou · ReplyAnchor", prompt: "", text: "", annotations: [] };
+let conversations = [];
+let replies = [];
 let target = null;
 let editingSource = false;
 let toastMsg = "";
@@ -198,6 +199,8 @@ async function persistEagerly() {
         settings,
         session: {
           id: session.id,
+          convId: session.convId || "",
+          stepIndex: typeof session.stepIndex === "number" ? session.stepIndex : -1,
           title: session.title,
           prompt: session.prompt,
           text: session.text,
@@ -222,25 +225,54 @@ async function syncModelContext() {
   }
 }
 
-async function refreshRecentList(loadNewest = false) {
+async function refreshConversations(reloadLatestInActive = false) {
   if (!caps.serverTools) return;
   try {
     const res = await app.callServerTool({
-      name: "replyanchor_list_recent",
-      arguments: { loadNewest },
+      name: "replyanchor_list_conversations",
+      arguments: {
+        activeConvId: session.convId || undefined,
+        reloadLatestInActive,
+      },
     });
     const sc = res?.structuredContent;
-    if (Array.isArray(sc?.recentReplies)) recentReplies = sc.recentReplies;
-    if (loadNewest && sc?.session) {
+    if (Array.isArray(sc?.conversations)) conversations = sc.conversations;
+    if (Array.isArray(sc?.replies)) replies = sc.replies;
+    if (reloadLatestInActive && sc?.session) {
       session = sc.session;
       target = null;
       editingSource = false;
       syncModelContext();
-      showToast("已瞬间同步最新回答");
+      showToast("已同步当前对话最新回答");
     }
     renderAll();
   } catch {
     // Non-fatal
+  }
+}
+
+async function selectConversation(convId) {
+  if (!caps.serverTools || !convId) return;
+  try {
+    const res = await app.callServerTool({
+      name: "replyanchor_select_conversation",
+      arguments: { convId },
+    });
+    const sc = res?.structuredContent;
+    if (Array.isArray(sc?.replies)) replies = sc.replies;
+    if (sc?.ok && sc?.session) {
+      session = sc.session;
+      target = null;
+      editingSource = false;
+      syncModelContext();
+      renderAll();
+      showToast(`已切换到「${session.title}」最新回答`);
+    } else if (sc?.error) {
+      showToast(sc.error);
+      renderAll();
+    }
+  } catch {
+    showToast("切换对话失败");
   }
 }
 
@@ -258,7 +290,7 @@ async function loadSpecificReply(convId, stepIndex) {
       editingSource = false;
       syncModelContext();
       renderAll();
-      showToast("已切换并完成全文拆解");
+      showToast("已切换回答并完成全文拆解");
     }
   } catch {
     showToast("加载该条回答失败");
@@ -269,23 +301,42 @@ function escapeHtml(s) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 }
 
-function renderPicker() {
-  const sel = document.getElementById("ra-reply-picker");
-  if (!sel) return;
-  if (!recentReplies.length) {
-    sel.innerHTML = `<option value="">暂无本地对话记录</option>`;
-    return;
+function renderPickers() {
+  const convSel = document.getElementById("ra-conv-picker");
+  const replySel = document.getElementById("ra-reply-picker");
+
+  if (convSel) {
+    if (!conversations.length) {
+      convSel.innerHTML = `<option value="">暂无本地对话</option>`;
+    } else {
+      const curConv = session.convId || "";
+      const opts = conversations.map((c) => {
+        const label = `[${formatAge(c.updatedAt)}] ${c.title}`;
+        return `<option value="${escapeHtml(c.convId)}" ${c.convId === curConv ? "selected" : ""}>${escapeHtml(label)}</option>`;
+      });
+      if (!conversations.some((c) => c.convId === curConv)) {
+        opts.unshift(`<option value="" selected>选择任意历史对话（共 ${conversations.length} 个）…</option>`);
+      }
+      convSel.innerHTML = opts.join("");
+    }
   }
-  const activeKey = session.id;
-  const options = recentReplies.map((r) => {
-    const key = `${r.convId}:${r.stepIndex}`;
-    const label = `[${formatAge(r.createdAt)}] ${r.prompt ? r.prompt + " → " : ""}${r.preview}`;
-    return `<option value="${escapeHtml(key)}" ${activeKey === key ? "selected" : ""}>${escapeHtml(label)}</option>`;
-  });
-  if (!recentReplies.some((r) => `${r.convId}:${r.stepIndex}` === activeKey)) {
-    options.unshift(`<option value="" selected>当前：${escapeHtml(session.title || "自定义文本")}</option>`);
+
+  if (replySel) {
+    if (!replies.length) {
+      replySel.innerHTML = `<option value="">最新回答</option>`;
+      replySel.disabled = true;
+    } else {
+      replySel.disabled = false;
+      const curStep = session.stepIndex;
+      replySel.innerHTML = replies
+        .map((r, i) => {
+          const tag = i === 0 ? "最新" : `第${r.turnNum}轮`;
+          const label = `${tag} · ${r.preview}`;
+          return `<option value="${r.stepIndex}" ${r.stepIndex === curStep ? "selected" : ""}>${escapeHtml(label)}</option>`;
+        })
+        .join("");
+    }
   }
-  sel.innerHTML = options.join("");
 }
 
 function renderStage() {
@@ -308,6 +359,8 @@ function renderStage() {
       if (!clean) return;
       session = {
         id: "pasted-" + Date.now(),
+        convId: session.convId || "",
+        stepIndex: -1,
         title: "粘贴文本审阅",
         prompt: "",
         text: clean,
@@ -335,7 +388,7 @@ function renderStage() {
 
   const text = session.text || "";
   if (!text.trim()) {
-    stage.innerHTML = `<div class="ra-empty">点击上方下拉菜单秒选任意对话的 AI 回答，或按 Ctrl+V 粘贴任意文本。</div>`;
+    stage.innerHTML = `<div class="ra-empty">在上方选择任意历史对话，或直接按 Ctrl+V 粘贴左侧回答。</div>`;
     return;
   }
 
@@ -527,7 +580,7 @@ function renderHeaderState() {
 
 function renderAll() {
   renderHeaderState();
-  renderPicker();
+  renderPickers();
   renderStage();
   renderPopover();
   renderFooter();
@@ -574,16 +627,23 @@ function bindEvents() {
     renderAll();
   };
 
-  // Instant 15ms local sync button (NO LLM call, NO page refresh!)
-  document.getElementById("ra-sync-latest").onclick = () => refreshRecentList(true);
-
-  // Instant conversation reply dropdown switcher
-  document.getElementById("ra-reply-picker").onchange = (e) => {
-    const val = e.target.value;
-    if (!val || !val.includes(":")) return;
-    const [convId, stepStr] = val.split(":");
-    loadSpecificReply(convId, Number(stepStr));
+  // Pick ANY historical conversation (all 45+ conversations with exact sidebar titles!)
+  document.getElementById("ra-conv-picker").onchange = (e) => {
+    const convId = e.target.value;
+    if (convId) selectConversation(convId);
   };
+
+  // Pick ANY historical reply within the selected conversation
+  document.getElementById("ra-reply-picker").onchange = (e) => {
+    const step = Number(e.target.value);
+    if (session.convId && !Number.isNaN(step)) {
+      loadSpecificReply(session.convId, step);
+    }
+  };
+
+  // Sync latest reply inside the CURRENTLY selected conversation (never jumps to another chat!)
+  document.getElementById("ra-sync-latest").onclick = () =>
+    refreshConversations(true);
 
   document.getElementById("ra-paste-btn").onclick = async () => {
     if (editingSource) {
@@ -596,6 +656,8 @@ function bindEvents() {
       if (clip) {
         session = {
           id: "pasted-" + Date.now(),
+          convId: session.convId || "",
+          stepIndex: -1,
           title: "剪贴板导入审阅",
           prompt: "",
           text: clip,
@@ -622,6 +684,8 @@ function bindEvents() {
     ev.preventDefault();
     session = {
       id: "pasted-" + Date.now(),
+      convId: session.convId || "",
+      stepIndex: -1,
       title: "粘贴文本审阅",
       prompt: "",
       text: pasted,
@@ -632,8 +696,7 @@ function bindEvents() {
     onAnnotationsUpdated("已粘贴并完成全文拆解");
   });
 
-  // Silently refresh recent replies list whenever user focuses the pane
-  window.addEventListener("focus", () => refreshRecentList(false));
+  window.addEventListener("focus", () => refreshConversations(false));
 
   document.getElementById("ra-clear").onclick = () => {
     session.annotations = [];
@@ -728,6 +791,8 @@ app.ontoolinput = ({ arguments: args }) => {
   if (args?.text) {
     session = {
       id: "pending-" + Date.now(),
+      convId: session.convId || "",
+      stepIndex: -1,
       title: args.title || "AI 回答审阅",
       prompt: args.prompt || "",
       text: args.text,
@@ -742,7 +807,8 @@ app.ontoolinput = ({ arguments: args }) => {
 app.ontoolresult = (result) => {
   const sc = result?.structuredContent;
   if (sc?.settings) settings = { ...settings, ...sc.settings };
-  if (Array.isArray(sc?.recentReplies)) recentReplies = sc.recentReplies;
+  if (Array.isArray(sc?.conversations)) conversations = sc.conversations;
+  if (Array.isArray(sc?.replies)) replies = sc.replies;
   if (sc?.session) {
     session = sc.session;
     target = null;
@@ -771,6 +837,6 @@ caps = {
   serverTools: !!hostCaps.serverTools,
 };
 renderFooter();
-if (caps.serverTools && !recentReplies.length) {
-  refreshRecentList(false);
+if (caps.serverTools && !conversations.length) {
+  refreshConversations(false);
 }

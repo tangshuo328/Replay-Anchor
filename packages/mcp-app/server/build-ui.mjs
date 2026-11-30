@@ -156,10 +156,13 @@ const html = `<!doctype html>
   </header>
 
   <div class="ra-source-bar">
-    <select class="ra-select" id="ra-reply-picker" aria-label="选择最近对话中的 AI 回答">
-      <option value="">正在读取最近回答…</option>
+    <select class="ra-select" id="ra-conv-picker" aria-label="选择任意历史对话" style="flex:1.25">
+      <option value="">正在加载全部对话…</option>
     </select>
-    <button type="button" class="ra-btn-pull" id="ra-sync-latest" title="毫秒级同步最新一条 AI 回答（零等待、无需刷新）">↻ 同步最新</button>
+    <select class="ra-select" id="ra-reply-picker" aria-label="选择该对话中的哪一条回答" style="flex:1">
+      <option value="">最新回答</option>
+    </select>
+    <button type="button" class="ra-btn-pull" id="ra-sync-latest" title="同步当前所选对话的最新回答">↻ 同步</button>
   </div>
 
   <section class="ra-stage" id="ra-stage"></section>
