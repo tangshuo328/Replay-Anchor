@@ -6,7 +6,7 @@ export default defineConfig({
   manifest: {
     name: "句读Dou · ReplyAnchor",
     short_name: "ReplyAnchor",
-    version: "2.0.0",
+    version: "2.1.0",
     description:
       "不必全盘接受，逐句定义你想要的答案。An open-source, human-in-the-loop preference layer for LLMs.",
     permissions: ["storage"],

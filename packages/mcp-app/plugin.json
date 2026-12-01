@@ -1,7 +1,7 @@
 {
   "name": "replyanchor",
   "displayName": "句读Dou · ReplyAnchor",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "An open-source, human-in-the-loop AI preference layer: dissect AI replies into clauses, highlight with 1–5 mineral ratings or direct picks, and auto-attach preferences to the next turn.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

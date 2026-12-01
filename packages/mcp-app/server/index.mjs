@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -21,9 +22,20 @@ function resolveDataDir() {
   return dir;
 }
 
+function resolveBrainDir(dataDir) {
+  const candidates = [
+    path.resolve(dataDir, "..", "..", "brain"),
+    path.join(os.homedir(), ".gemini", "antigravity", "brain"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
 const DATA_DIR = resolveDataDir();
 const STATE_FILE = path.join(DATA_DIR, "state.json");
-const BRAIN_DIR = path.resolve(DATA_DIR, "..", "..", "brain");
+const BRAIN_DIR = resolveBrainDir(DATA_DIR);
 
 const DEFAULT_STATE = {
   settings: {

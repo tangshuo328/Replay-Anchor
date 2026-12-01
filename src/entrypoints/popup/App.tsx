@@ -135,7 +135,7 @@ export function App() {
             <div className="pop-title-row">
               <h1>句读Dou</h1>
               <span className="pop-en">ReplyAnchor</span>
-              <span className="pop-ver">v2.0</span>
+              <span className="pop-ver">v2.1</span>
             </div>
             <p className="pop-sub">不必全盘接受，逐句定义你想要的答案</p>
           </div>

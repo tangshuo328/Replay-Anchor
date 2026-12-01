@@ -1,6 +1,6 @@
 {
   "name": "replyanchor",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "句读Dou (ReplyAnchor) — An open-source, human-in-the-loop AI preference layer for LLMs. Your AI. Your Judgment.",
   "private": true,
   "type": "module",
